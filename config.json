@@ -6,41 +6,10 @@
   "log_retention_days": 30,
   "telegram": {
     "enabled": false,
-    "bot_token": "7898213884:AAEBNms4JS_5Qb-7YiAx1m25th4WD3dytJU",
-    "chat_id": "-4796061910"
+    "bot_token": "",
+    "chat_id": ""
   },
   "ping_host": "8.8.8.8",
   "background_theme": "waves",
-  "hosts": {
-    "192.168.40.41": {
-      "name": "Bolalar switchi",
-      "ip": "192.168.40.41",
-      "port": 22,
-      "username": "admin",
-      "password": "admin",
-      "timeout": 10,
-      "enabled": true,
-      "description": "MX Cisco switch-40.41"
-    },
-    "192.168.40.50": {
-      "name": "huawei",
-      "ip": "192.168.40.50",
-      "port": 22,
-      "username": "admin",
-      "password": "BKM@cisco",
-      "timeout": 10,
-      "enabled": true,
-      "description": ""
-    },
-    "192.168.40.40": {
-      "name": "Bolala",
-      "ip": "192.168.40.40",
-      "port": 22,
-      "username": "admin",
-      "password": "FGHWsdf0@",
-      "timeout": 10,
-      "enabled": true,
-      "description": ""
-    }
-  }
+  "hosts": {}
 }
