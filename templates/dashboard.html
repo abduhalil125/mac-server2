@@ -1,0 +1,210 @@
+<!-- templates/dashboard.html -->
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Network Monitor Dashboard</title>
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Courier New', monospace; background: #000; color: #00ff00; overflow: hidden; height: 100vh; }
+        
+        #bg-canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 0; }
+        
+        .container { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100vh; }
+        
+        .header { background: rgba(0, 20, 0, 0.95); border-bottom: 2px solid #00ff00; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; backdrop-filter: blur(10px); }
+        .header h1 { font-size: 24px; color: #00ff00; text-shadow: 0 0 10px #00ff00; }
+        .header-right { display: flex; gap: 15px; align-items: center; }
+        .time-display { font-size: 14px; color: #00ffff; }
+        .ping-status { padding: 5px 15px; border-radius: 5px; font-size: 12px; }
+        .ping-online { background: rgba(0, 255, 0, 0.2); border: 1px solid #00ff00; }
+        .ping-offline { background: rgba(255, 0, 0, 0.2); border: 1px solid #ff0000; color: #ff0000; }
+        
+        .btn { padding: 8px 15px; background: rgba(0, 255, 0, 0.2); border: 1px solid #00ff00; color: #00ff00; cursor: pointer; border-radius: 4px; font-family: 'Courier New', monospace; transition: all 0.3s; font-size: 13px; }
+        .btn:hover { background: #00ff00; color: #000; transform: scale(1.05); }
+        .btn i { margin-right: 5px; }
+        
+        .main-content { display: flex; flex: 1; overflow: hidden; }
+        
+        .left-panel { width: 50%; background: rgba(0, 10, 0, 0.85); border-right: 2px solid #00ff00; display: flex; flex-direction: column; transition: width 0.3s; backdrop-filter: blur(5px); }
+        .left-panel.expanded { width: 70%; }
+        .right-panel { flex: 1; background: rgba(0, 10, 0, 0.85); display: flex; flex-direction: column; backdrop-filter: blur(5px); }
+        
+        .panel-header { background: rgba(0, 30, 0, 0.9); padding: 10px 15px; border-bottom: 1px solid #00ff00; display: flex; justify-content: space-between; align-items: center; }
+        .panel-header h2 { font-size: 16px; color: #00ffff; }
+        
+        .panel-content { flex: 1; overflow-y: auto; padding: 15px; }
+        
+        .host-selector { background: rgba(0, 20, 0, 0.9); border-bottom: 1px solid #00ff00; padding: 10px 15px; }
+        .host-selector select { width: 100%; padding: 10px; background: rgba(0, 0, 0, 0.8); border: 1px solid #00ff00; color: #00ff00; font-family: 'Courier New', monospace; border-radius: 4px; }
+        
+        .command-input { background: rgba(0, 20, 0, 0.9); border-top: 1px solid #00ff00; padding: 15px; }
+        .input-group { display: flex; gap: 10px; margin-bottom: 10px; }
+        input[type="text"], select { flex: 1; padding: 10px; background: rgba(0, 0, 0, 0.8); border: 1px solid #00ff00; color: #00ff00; font-family: 'Courier New', monospace; font-size: 14px; border-radius: 4px; }
+        input:focus, select:focus { outline: none; border-color: #00ffff; box-shadow: 0 0 10px #00ffff; }
+        
+        .quick-commands { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-bottom: 15px; }
+        .quick-commands .btn { padding: 10px; font-size: 12px; }
+        
+        .output-line { margin-bottom: 10px; padding: 10px; border-left: 3px solid #00ff00; background: rgba(0, 20, 0, 0.5); border-radius: 0 4px 4px 0; }
+        .output-line.command { color: #00ffff; font-weight: bold; border-left-color: #00ffff; }
+        .output-line.result { color: #00ff00; white-space: pre-wrap; font-size: 13px; }
+        .output-line.error { color: #ff0000; border-left-color: #ff0000; }
+        
+        .output-actions { display: flex; gap: 10px; margin-top: 10px; }
+        .output-actions .btn { padding: 5px 10px; font-size: 11px; }
+        
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+        .stat-card { background: rgba(0, 30, 0, 0.7); border: 1px solid #00ff00; padding: 12px; border-radius: 5px; transition: transform 0.3s; }
+        .stat-card:hover { transform: translateY(-2px); box-shadow: 0 5px 15px rgba(0, 255, 0, 0.3); }
+        .stat-card h3 { font-size: 12px; color: #00ffff; margin-bottom: 8px; }
+        .stat-value { font-size: 22px; color: #00ff00; font-weight: bold; }
+        .stat-label { font-size: 11px; color: #00ff00; opacity: 0.7; margin-top: 5px; }
+        
+        .progress-bar { width: 100%; height: 8px; background: rgba(0, 0, 0, 0.5); border-radius: 4px; overflow: hidden; margin-top: 8px; }
+        .progress-fill { height: 100%; background: linear-gradient(90deg, #00ff00, #00ffff); transition: width 0.5s; }
+        
+        .log-entry { background: rgba(0, 20, 0, 0.5); border-left: 3px solid #00ff00; padding: 10px; margin-bottom: 10px; font-size: 12px; border-radius: 0 4px 4px 0; }
+        .log-entry.error { border-left-color: #ff0000; }
+        .log-time { color: #00ffff; font-weight: bold; }
+        .log-host { color: #ffff00; }
+        
+        .resize-handle { padding: 2px 8px; cursor: pointer; background: rgba(0, 255, 0, 0.2); border: 1px solid #00ff00; border-radius: 3px; font-size: 12px; }
+        .resize-handle:hover { background: #00ff00; color: #000; }
+        
+        .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.9); }
+        .modal-content { background: rgba(0, 20, 0, 0.95); margin: 3% auto; padding: 30px; border: 2px solid #00ff00; width: 90%; max-width: 800px; border-radius: 10px; max-height: 85vh; overflow-y: auto; }
+        .modal-close { float: right; font-size: 28px; cursor: pointer; color: #00ff00; line-height: 1; }
+        .modal-close:hover { color: #ff0000; }
+        
+        .form-group { margin-bottom: 15px; }
+        .form-group label { display: block; color: #00ff00; margin-bottom: 5px; font-size: 13px; }
+        .form-group input[type="checkbox"] { margin-right: 8px; }
+        
+        .host-list { margin-top: 20px; }
+        .host-item { background: rgba(0, 30, 0, 0.7); border: 1px solid #00ff00; padding: 15px; margin-bottom: 10px; border-radius: 5px; display: flex; justify-content: space-between; align-items: center; }
+        .host-item.disabled { opacity: 0.5; border-color: #666; }
+        .host-info h4 { color: #00ffff; margin-bottom: 5px; }
+        .host-info p { color: #00ff00; font-size: 12px; }
+        .host-actions { display: flex; gap: 10px; }
+        
+        .tabs { display: flex; gap: 5px; margin-bottom: 15px; border-bottom: 1px solid #00ff00; }
+        .tab { padding: 10px 20px; background: rgba(0, 20, 0, 0.5); border: 1px solid #00ff00; border-bottom: none; cursor: pointer; border-radius: 5px 5px 0 0; transition: all 0.3s; }
+        .tab:hover { background: rgba(0, 255, 0, 0.2); }
+        .tab.active { background: rgba(0, 255, 0, 0.3); font-weight: bold; }
+        
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        
+        ::-webkit-scrollbar { width: 10px; }
+        ::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.5); }
+        ::-webkit-scrollbar-thumb { background: #00ff00; border-radius: 5px; }
+        ::-webkit-scrollbar-thumb:hover { background: #00ffff; }
+        
+        .notification { position: fixed; top: 80px; right: 20px; background: rgba(0, 255, 0, 0.9); color: #000; padding: 15px 20px; border-radius: 5px; box-shadow: 0 0 20px rgba(0, 255, 0, 0.5); z-index: 2000; animation: slideIn 0.3s; }
+        .notification.error { background: rgba(255, 0, 0, 0.9); color: #fff; }
+        @keyframes slideIn { from { transform: translateX(400px); } to { transform: translateX(0); } }
+        
+        .bg-selector { display: flex; gap: 10px; flex-wrap: wrap; }
+        .bg-option { padding: 10px 15px; background: rgba(0, 20, 0, 0.7); border: 2px solid #00ff00; border-radius: 5px; cursor: pointer; transition: all 0.3s; }
+        .bg-option:hover { background: rgba(0, 255, 0, 0.2); transform: scale(1.05); }
+        .bg-option.active { background: rgba(0, 255, 0, 0.3); border-color: #00ffff; }
+    </style>
+</head>
+<body>
+    <canvas id="bg-canvas"></canvas>
+    
+    <div class="container">
+        <div class="header">
+            <h1><i class="fas fa-network-wired"></i> NETWORK MONITOR DASHBOARD</h1>
+            <div class="header-right">
+                <div class="time-display" id="current-time"></div>
+                <div class="ping-status" id="ping-status"><i class="fas fa-circle"></i> Checking...</div>
+                <button class="btn" onclick="showHosts()"><i class="fas fa-server"></i> Hosts</button>
+                <button class="btn" onclick="showLogs()"><i class="fas fa-file-alt"></i> Logs</button>
+                <button class="btn" onclick="showSettings()"><i class="fas fa-cog"></i> Settings</button>
+                <button class="btn" onclick="logout()"><i class="fas fa-sign-out-alt"></i> Logout</button>
+            </div>
+        </div>
+        
+        <div class="main-content">
+            <div class="left-panel" id="left-panel">
+                <div class="panel-header">
+                    <h2><i class="fas fa-terminal"></i> COMMAND CENTER</h2>
+                    <span class="resize-handle" onclick="togglePanelSize()"><i class="fas fa-arrows-alt-h"></i></span>
+                </div>
+                
+                <div class="host-selector">
+                    <select id="selected-host" onchange="changeHost()">
+                        <option value="">Select Host...</option>
+                    </select>
+                </div>
+                
+                <div class="panel-content">
+                    <div class="quick-commands">
+                        <button class="btn" onclick="executeQuick('show ethernet-switching table')"><i class="fas fa-list"></i> All MAC</button>
+                        <button class="btn" onclick="showVlanInput()"><i class="fas fa-search"></i> VLAN Query</button>
+                        <button class="btn" onclick="executeQuick('show interfaces terse')"><i class="fas fa-plug"></i> Interfaces</button>
+                        <button class="btn" onclick="executeQuick('show vlans')"><i class="fas fa-tags"></i> VLANs</button>
+                        <button class="btn" onclick="executeQuick('show system uptime')"><i class="fas fa-clock"></i> Uptime</button>
+                        <button class="btn" onclick="executeQuick('show chassis alarms')"><i class="fas fa-exclamation-triangle"></i> Alarms</button>
+                        <button class="btn" onclick="executeQuick('show version')"><i class="fas fa-info-circle"></i> Version</button>
+                        <button class="btn" onclick="executeQuick('show arp')"><i class="fas fa-network-wired"></i> ARP</button>
+                    </div>
+                </div>
+                
+                <div class="command-input">
+                    <div class="input-group">
+                        <input type="text" id="command-input" placeholder="Enter command..." onkeypress="handleCommandKey(event)">
+                        <button class="btn" onclick="executeCommand()"><i class="fas fa-play"></i> Execute</button>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="right-panel">
+                <div class="panel-header">
+                    <h2><i class="fas fa-chart-line"></i> OUTPUT & STATISTICS</h2>
+                </div>
+                
+                <div class="panel-content" id="output-panel">
+                    <div class="stats-grid" id="stats-grid">
+                        <div class="stat-card">
+                            <h3><i class="fas fa-microchip"></i> CPU</h3>
+                            <div class="stat-value" id="cpu-value">0%</div>
+                            <div class="progress-bar"><div class="progress-fill" id="cpu-bar"></div></div>
+                        </div>
+                        <div class="stat-card">
+                            <h3><i class="fas fa-memory"></i> Memory</h3>
+                            <div class="stat-value" id="mem-value">0%</div>
+                            <div class="progress-bar"><div class="progress-fill" id="mem-bar"></div></div>
+                        </div>
+                        <div class="stat-card">
+                            <h3><i class="fas fa-hdd"></i> Disk</h3>
+                            <div class="stat-value" id="disk-value">0%</div>
+                            <div class="progress-bar"><div class="progress-fill" id="disk-bar"></div></div>
+                        </div>
+                        <div class="stat-card">
+                            <h3><i class="fas fa-network-wired"></i> Network</h3>
+                            <div class="stat-label">↓ <span id="net-rx">0</span></div>
+                            <div class="stat-label">↑ <span id="net-tx">0</span></div>
+                        </div>
+                    </div>
+                    
+                    <div id="command-output"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Modals will be added in next artifact -->
+    <div id="hosts-modal" class="modal"></div>
+    <div id="logs-modal" class="modal"></div>
+    <div id="settings-modal" class="modal"></div>
+    
+    <script src="/static/dashboard.js"></script>
+</body>
+</html>
