@@ -5,11 +5,25 @@
   },
   "log_retention_days": 30,
   "telegram": {
-    "enabled": false,
-    "bot_token": "",
-    "chat_id": ""
+    "enabled": true,
+    "bot_token": "7898213884:AAEBNms4JS_5Qb-7YiAx1m25th4WD3dytJU",
+    "chat_id": "-4796061910"
   },
-  "ping_host": "8.8.8.8",
-  "background_theme": "waves",
-  "hosts": {}
+  "ping_host": "192.168.1.1",
+  "background_theme": "dna",
+  "hosts": {
+    "192.168.40.41": {
+      "name": "Bolalar switchi",
+      "ip": "192.168.40.41",
+      "port": 22,
+      "username": "admin",
+      "password": "admin",
+      "timeout": 10,
+      "enabled": true,
+      "description": "MX Cisco switch-40.41"
+    }
+  },
+  "command_passwords": {
+    "admin": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+  }
 }

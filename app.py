@@ -50,14 +50,19 @@ DEFAULT_CONFIG = {
 
 CONFIG = DEFAULT_CONFIG.copy()
 
+# Command passwords - separate from login passwords
+COMMAND_PASSWORDS = {}
+
 # Load config from file
 def load_config():
-    global CONFIG
+    global CONFIG, COMMAND_PASSWORDS
     try:
         if os.path.exists(CONFIG_FILE):
             with open(CONFIG_FILE, 'r') as f:
                 saved_config = json.load(f)
                 CONFIG.update(saved_config)
+                if 'command_passwords' in saved_config:
+                    COMMAND_PASSWORDS = saved_config['command_passwords']
     except Exception as e:
         print(f"Config load error: {e}")
 
@@ -335,6 +340,7 @@ def execute_command():
     data = request.json
     command = data.get('command', '')
     host_id = data.get('host_id', '')
+    cmd_password = data.get('cmd_password', '')
     username = session.get('username')
     
     if not command:
@@ -342,6 +348,15 @@ def execute_command():
     
     if not host_id:
         return jsonify({'error': 'No host selected'}), 400
+    
+    # Check if user has command password set
+    if username in COMMAND_PASSWORDS:
+        expected_hash = COMMAND_PASSWORDS[username]
+        provided_hash = hashlib.sha256(cmd_password.encode()).hexdigest()
+        
+        if provided_hash != expected_hash:
+            log_command(username, host_id, command, 'BLOCKED: Invalid command password', 'error')
+            return jsonify({'error': 'Invalid command password', 'auth_required': True}), 403
     
     result = execute_switch_command(host_id, command)
     log_command(username, host_id, command, result, 'success' if 'Error' not in result else 'error')
@@ -459,6 +474,9 @@ def telegram_send():
 @app.route('/api/config', methods=['GET', 'POST'])
 @login_required
 def config():
+    global COMMAND_PASSWORDS
+    username = session.get('username')
+    
     if request.method == 'POST':
         data = request.json
         
@@ -470,6 +488,12 @@ def config():
             CONFIG['background_theme'] = data['background_theme']
         if 'log_retention_days' in data:
             CONFIG['log_retention_days'] = int(data['log_retention_days'])
+        if 'command_password' in data:
+            # Set command password for current user
+            cmd_pass = data['command_password']
+            if cmd_pass:
+                COMMAND_PASSWORDS[username] = hashlib.sha256(cmd_pass.encode()).hexdigest()
+                CONFIG['command_passwords'] = COMMAND_PASSWORDS
         
         save_config()
         return jsonify({'success': True})
@@ -478,7 +502,8 @@ def config():
         'telegram': CONFIG['telegram'],
         'ping_host': CONFIG['ping_host'],
         'background_theme': CONFIG['background_theme'],
-        'log_retention_days': CONFIG['log_retention_days']
+        'log_retention_days': CONFIG['log_retention_days'],
+        'has_command_password': username in COMMAND_PASSWORDS
     })
 
 def background_monitor():
@@ -524,7 +549,7 @@ if __name__ == '__main__':
     cleanup_thread.start()
     
     print("🚀 Network Monitor Dashboard starting...")
-    print("📡 Access: http://localhost:01")
+    print("📡 Access: http://localhost:51")
     print("👤 Default login: admin/admin123")
     print(f"🖥️  Configured hosts: {len(CONFIG['hosts'])}")
     
