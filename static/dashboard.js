@@ -4,6 +4,7 @@ let panelExpanded = false;
 let currentHost = '';
 let currentBg = 'matrix';
 let bgAnimation = null;
+let userRole = 'user';
 
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
@@ -11,7 +12,35 @@ document.addEventListener('DOMContentLoaded', () => {
     loadSettings();
     initBackground();
     startClock();
+    checkUserRole();
 });
+
+async function checkUserRole() {
+    try {
+        const response = await fetch('/api/config');
+        const data = await response.json();
+        userRole = data.role || 'user';
+        
+        // Hide settings button for guest
+        if (userRole === 'guest') {
+            const settingsBtn = document.querySelector('button[onclick="showSettings()"]');
+            if (settingsBtn) settingsBtn.style.display = 'none';
+            
+            // Hide command input
+            const cmdInput = document.getElementById('command-input');
+            if (cmdInput) {
+                cmdInput.disabled = true;
+                cmdInput.placeholder = 'Guest users can only use quick commands';
+            }
+            
+            // Hide execute button
+            const execBtn = document.querySelector('button[onclick="executeCommand()"]');
+            if (execBtn) execBtn.style.display = 'none';
+        }
+    } catch (error) {
+        console.error('Role check error:', error);
+    }
+}
 
 // ===== BACKGROUND ANIMATIONS =====
 function initBackground() {
@@ -780,50 +809,47 @@ function closeHosts() {
     document.getElementById('hosts-modal').style.display = 'none';
 }
 
-/* ===== TRUSTED COMMANDS (mirror of server side) ===== */
-const TRUSTED_COMMANDS = [
-    "show ethernet-switching table",
-    "show interfaces terse",
-    "show vlans",
-    "show system uptime",
-    "show chassis alarms",
-    "show version",
-    "show arp"
-];
-function isTrusted(command) {
-    if (TRUSTED_COMMANDS.includes(command)) return true;
-    if (command.startsWith("show ethernet-switching table vlan-id ")) {
-        const parts = command.split(" ");
-        return /^\d+$/.test(parts[parts.length-1]);
-    }
-    return false;
-}
-/* ===== COMMAND EXECUTION ===== */
+// ===== COMMAND EXECUTION =====
 async function executeCommand() {
     const input = document.getElementById('command-input');
     const command = input.value.trim();
+    
     if (!command) return showNotification('Enter a command', 'error');
     if (!currentHost) return showNotification('Select a host first', 'error');
-
-    // If command is trusted, don't ask password
-    let cmdPassword = '';
-    if (!isTrusted(command)) {
-        cmdPassword = await promptPassword();
-        if (cmdPassword === null) return; // user cancelled
+    
+    // Guest cannot use custom commands
+    if (userRole === 'guest') {
+        showNotification('❌ Guest users can only use quick commands', 'error');
+        return;
     }
-
+    
+    // Ask for command password only for custom commands
+    const cmdPassword = await promptPassword('Command Password', 'Enter command password to execute custom command:');
+    if (cmdPassword === null) return; // User cancelled
+    
     try {
         const response = await fetch('/api/execute', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({command, host_id: currentHost, cmd_password: cmdPassword})
+            body: JSON.stringify({
+                command, 
+                host_id: currentHost, 
+                cmd_password: cmdPassword,
+                is_quick: false
+            })
         });
+        
         const data = await response.json();
-
+        
         if (response.status === 403) {
-            showNotification(data.error || 'Invalid command password', 'error');
+            if (data.role_restricted) {
+                showNotification('❌ Access denied', 'error');
+            } else {
+                showNotification('❌ Invalid command password', 'error');
+            }
             return;
         }
+        
         if (data.success) {
             addOutput(currentHost, command, data.result);
             input.value = '';
@@ -835,45 +861,53 @@ async function executeCommand() {
     }
 }
 
-function executeQuick(command) {
+async function executeQuick(command) {
     if (!currentHost) return showNotification('Select a host first', 'error');
-    // Quick commands are trusted — call API without prompting
-    // But reuse execute flow by sending directly with empty password
-    fetch('/api/execute', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({command, host_id: currentHost, cmd_password: ''})
-    })
-    .then(r => r.json())
-    .then(data => {
+    
+    // Quick commands don't need password
+    try {
+        const response = await fetch('/api/execute', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                command, 
+                host_id: currentHost,
+                is_quick: true,
+                cmd_password: ''
+            })
+        });
+        
+        const data = await response.json();
+        
         if (data.success) {
             addOutput(currentHost, command, data.result);
         } else {
-            showNotification(data.error || 'Error', 'error');
+            showNotification(data.error || 'Command failed', 'error');
         }
-    })
-    .catch(() => showNotification('Connection error', 'error'));
+    } catch (error) {
+        showNotification('Command execution error', 'error');
+    }
 }
 
-function promptPassword() {
+function promptPassword(title, message) {
     return new Promise((resolve) => {
         const modal = document.createElement('div');
         modal.className = 'modal';
         modal.style.display = 'block';
         modal.innerHTML = `
             <div class="modal-content" style="max-width: 400px;">
-                <h2><i class="fas fa-lock"></i> Command Authentication</h2>
-                <p style="color: #00ff00; margin: 20px 0;">Enter your command password to execute:</p>
+                <h2><i class="fas fa-lock"></i> ${title}</h2>
+                <p style="color: #00ff00; margin: 20px 0;">${message}</p>
                 <div class="form-group">
-                    <input type="password" id="cmd-password-input" placeholder="Command Password" 
+                    <input type="password" id="password-input" placeholder="Password" 
                            style="width: 100%; padding: 12px; background: rgba(0,0,0,0.8); 
                                   border: 1px solid #00ff00; color: #00ff00; 
                                   font-family: 'Courier New', monospace; border-radius: 4px;">
                 </div>
                 <div style="display: flex; gap: 10px; margin-top: 20px;">
-                    <button class="btn" onclick="document.getElementById('cmd-password-input').dataset.result='ok'; 
+                    <button class="btn" onclick="document.getElementById('password-input').dataset.result='ok'; 
                                                  this.closest('.modal').remove();">
-                        <i class="fas fa-check"></i> Execute
+                        <i class="fas fa-check"></i> Submit
                     </button>
                     <button class="btn" onclick="this.closest('.modal').remove();">
                         <i class="fas fa-times"></i> Cancel
@@ -883,7 +917,7 @@ function promptPassword() {
         `;
         document.body.appendChild(modal);
         
-        const input = document.getElementById('cmd-password-input');
+        const input = document.getElementById('password-input');
         input.focus();
         
         input.addEventListener('keypress', (e) => {
@@ -905,8 +939,27 @@ function promptPassword() {
 
 function executeQuick(command) {
     if (!currentHost) return showNotification('Select a host first', 'error');
-    document.getElementById('command-input').value = command;
-    executeCommand();
+    
+    // Quick commands don't need password
+    fetch('/api/execute', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            command, 
+            host_id: currentHost,
+            is_quick: true,
+            cmd_password: ''
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            addOutput(currentHost, command, data.result);
+        } else {
+            showNotification(data.error || 'Command failed', 'error');
+        }
+    })
+    .catch(error => showNotification('Command execution error', 'error'));
 }
 
 function showVlanInput() {
@@ -1104,26 +1157,65 @@ function closeLogs() {
 }
 
 // ===== SETTINGS =====
-function showSettings() {
+async function showSettings() {
+    // Check if guest
+    if (userRole === 'guest') {
+        showNotification('❌ Guest users cannot access settings', 'error');
+        return;
+    }
+    
+    // Ask for settings password first
+    const settingsPass = await promptPassword('Settings Access', 'Enter settings password to access:');
+    if (settingsPass === null) return;
+    
+    // Verify password
+    try {
+        const testResponse = await fetch('/api/config', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                settings_password: settingsPass,
+                _verify_only: true
+            })
+        });
+        
+        if (testResponse.status === 403) {
+            showNotification('❌ Invalid settings password', 'error');
+            return;
+        }
+    } catch (error) {
+        // If no settings password set, allow access
+    }
+    
+    // Store password for saving
+    window.currentSettingsPassword = settingsPass;
+    
     document.getElementById('settings-modal').innerHTML = `
         <div class="modal-content">
             <span class="modal-close" onclick="closeSettings()">&times;</span>
             <h2><i class="fas fa-cog"></i> Settings</h2>
-            <br>
-            
-            <h3 style="color: #00ffff; margin-top: 20px;"><i class="fas fa-lock"></i> Command Password</h3>
-            <p style="color: #00ff00; font-size: 12px; margin-bottom: 10px;">
-                Set a password for executing commands (different from login password)
+            <p style="color: #ffff00; font-size: 12px; margin-bottom: 20px;">
+                <i class="fas fa-info-circle"></i> All changes will be logged
             </p>
+            
+            <h3 style="color: #00ffff; margin-top: 20px;"><i class="fas fa-lock"></i> Security</h3>
             <div class="form-group">
-                <label>Command Password:</label>
-                <input type="password" id="command-password" placeholder="Enter new command password">
+                <label>Command Password (for custom commands):</label>
+                <input type="password" id="command-password" placeholder="Enter new password (optional)">
             </div>
             <div class="form-group">
-                <label>Confirm Password:</label>
+                <label>Confirm Command Password:</label>
                 <input type="password" id="command-password-confirm" placeholder="Confirm password">
             </div>
-            <div id="cmd-pwd-status" style="margin-top: 10px;"></div>
+            <div class="form-group">
+                <label>Settings Password (for accessing settings):</label>
+                <input type="password" id="new-settings-password" placeholder="Enter new password (optional)">
+            </div>
+            <div class="form-group">
+                <label>Confirm Settings Password:</label>
+                <input type="password" id="new-settings-password-confirm" placeholder="Confirm password">
+            </div>
+            <div id="pwd-status" style="margin-top: 10px;"></div>
             
             <h3 style="color: #00ffff; margin-top: 20px;"><i class="fas fa-paint-brush"></i> Background Theme</h3>
             <div class="bg-selector">

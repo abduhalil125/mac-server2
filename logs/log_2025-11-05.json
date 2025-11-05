@@ -1,0 +1,8 @@
+{"timestamp": "2025-11-05T10:52:22.982707", "username": "user", "host": "system", "command": "LOGIN", "result": "User logged in with role: user", "status": "success"}
+{"timestamp": "2025-11-05T10:52:28.130495", "username": "user", "host": "settings", "command": "SETTINGS_UPDATE", "result": "N/A", "status": "success"}
+{"timestamp": "2025-11-05T10:52:46.182827", "username": "user", "host": "system", "command": "LOGOUT", "result": "User logged out", "status": "info"}
+{"timestamp": "2025-11-05T10:54:39.231604", "username": "user", "host": "system", "command": "LOGIN", "result": "User logged in with role: user", "status": "success"}
+{"timestamp": "2025-11-05T10:54:43.419152", "username": "user", "host": "system", "command": "LOGOUT", "result": "User logged out", "status": "info"}
+{"timestamp": "2025-11-05T10:59:16.827723", "username": "user", "host": "system", "command": "LOGIN", "result": "User logged in with role: user", "status": "success"}
+{"timestamp": "2025-11-05T11:00:17.911132", "username": "user", "host": "system", "command": "LOGIN", "result": "User logged in with role: user", "status": "success"}
+{"timestamp": "2025-11-05T11:02:12.081155", "username": "user", "host": "system", "command": "LOGIN", "result": "User logged in with role: user", "status": "success"}

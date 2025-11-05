@@ -1,31 +1,42 @@
 #!/usr/bin/env python3
 """
-network-monitor-v2 — updated
-- Trusted web buttons (no command password)
-- Custom commands require command_password (per-user or global)
-- Settings changes logged to logs/
-- Preserves existing visuals and Socket.IO features
+Professional Network Monitoring Dashboard
+Multi-Host Support with 3D Backgrounds
 """
 
-from flask import Flask, render_template, request, jsonify, session, send_file, redirect
+from flask import Flask, render_template, request, jsonify, session, send_file
 from flask_socketio import SocketIO, emit
 from datetime import datetime, timedelta
-import os, json, psutil, subprocess, threading, time, hashlib, secrets, requests, socket, io
+import json
+import os
+import psutil
+import subprocess
+import threading
+import time
+import hashlib
+import secrets
+from functools import wraps
+import requests
+import socket
+import io
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = secrets.token_hex(32)
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
+# Configuration File
 CONFIG_FILE = 'config.json'
 LOGS_DIR = 'logs'
+
+# Ensure logs directory exists
 os.makedirs(LOGS_DIR, exist_ok=True)
 
-# Default configuration
+# Default Configuration
 DEFAULT_CONFIG = {
     'users': {
-        # username: sha256(password)
         'admin': hashlib.sha256('admin123'.encode()).hexdigest(),
-        'user': hashlib.sha256('user123'.encode()).hexdigest()
+        'user': hashlib.sha256('user123'.encode()).hexdigest(),
+        'guest': hashlib.sha256('guest123'.encode()).hexdigest()
     },
     'log_retention_days': 30,
     'telegram': {
@@ -34,196 +45,272 @@ DEFAULT_CONFIG = {
         'chat_id': ''
     },
     'ping_host': '8.8.8.8',
-    'background_theme': 'matrix',
-    'hosts': {},
-    # global command password (optional)
-    'command_password': ''
+    'background_theme': 'matrix',  # matrix, particles, waves, cyber, stars
+    'hosts': {}
 }
 
 CONFIG = DEFAULT_CONFIG.copy()
 
-# per-user command passwords stored as hashed values in memory and saved to config as 'command_passwords'
+# Command passwords - separate from login passwords
 COMMAND_PASSWORDS = {}
 
-# Trusted commands (web quick buttons). If a command matches is_trusted_command(), no command password required.
-TRUSTED_COMMANDS = [
-    "show ethernet-switching table",
-    "show interfaces terse",
-    "show vlans",
-    "show system uptime",
-    "show chassis alarms",
-    "show version",
-    "show arp"
-]
-# allow pattern for VLAN query: show ethernet-switching table vlan-id <num>
-
-# ------------------ config load/save ------------------
+# Load config from file
 def load_config():
-    global CONFIG, COMMAND_PASSWORDS
+    global CONFIG
     try:
         if os.path.exists(CONFIG_FILE):
             with open(CONFIG_FILE, 'r') as f:
-                saved = json.load(f)
-                CONFIG.update(saved)
-                if 'command_passwords' in saved:
-                    COMMAND_PASSWORDS = saved['command_passwords']
+                saved_config = json.load(f)
+                
+                # Handle old config format (users as simple hash strings)
+                if 'users' in saved_config:
+                    for username, user_data in saved_config['users'].items():
+                        if isinstance(user_data, str):
+                            # Old format - convert to new format
+                            saved_config['users'][username] = {
+                                'password': user_data,
+                                'role': 'admin' if username == 'admin' else 'user'
+                            }
+                
+                CONFIG.update(saved_config)
     except Exception as e:
-        print("Config load error:", e)
+        print(f"Config load error: {e}")
 
 def save_config():
     try:
-        # keep COMMAND_PASSWORDS inside CONFIG to persist
-        CONFIG['command_passwords'] = COMMAND_PASSWORDS
         with open(CONFIG_FILE, 'w') as f:
             json.dump(CONFIG, f, indent=2)
     except Exception as e:
-        print("Config save error:", e)
+        print(f"Config save error: {e}")
 
+# Initialize config
 load_config()
 
-# ------------------ logging ------------------
+# Store active sessions
+active_sessions = {}
 command_logs = []
 ssh_lock = threading.Lock()
 
-def log_command(username, host, command, result, status='info'):
-    entry = {
+def log_command(username, host, command, result, status='success'):
+    """Log commands to file and memory"""
+    log_entry = {
         'timestamp': datetime.now().isoformat(),
         'username': username,
         'host': host,
         'command': command,
-        'result': (result[:1000] if isinstance(result, str) else str(result)),
+        'result': result[:500] if result else 'N/A',
         'status': status
     }
-    command_logs.append(entry)
-
-    # write to daily file
-    log_file = os.path.join(LOGS_DIR, f'log_{datetime.now().strftime("%Y-%m-%d")}.json')
+    command_logs.append(log_entry)
+    
+    # Write to daily log file
+    log_date = datetime.now().strftime('%Y-%m-%d')
+    log_file = os.path.join(LOGS_DIR, f'log_{log_date}.json')
+    
     try:
         with open(log_file, 'a') as f:
-            f.write(json.dumps(entry) + '\n')
+            f.write(json.dumps(log_entry) + '\n')
     except Exception as e:
-        print("Log write error:", e)
-
-    # keep memory limited
-    if len(command_logs) > 2000:
+        print(f"Log write error: {e}")
+    
+    # Send to Telegram if enabled
+    if CONFIG['telegram']['enabled']:
+        threading.Thread(target=send_telegram_notification, args=(log_entry,), daemon=True).start()
+    
+    # Keep only last 1000 entries in memory
+    if len(command_logs) > 1000:
         command_logs.pop(0)
 
-# Telegram helpers preserved from your original code (kept minimal)
 def send_telegram_notification(log_entry):
+    """Send notification to Telegram group"""
     try:
-        if CONFIG['telegram'].get('enabled') and CONFIG['telegram'].get('bot_token') and CONFIG['telegram'].get('chat_id'):
-            msg = f"*Network Monitor*\nUser: `{log_entry['username']}`\nHost: `{log_entry.get('host','N/A')}`\nCmd: `{log_entry['command']}`\nStatus: {log_entry['status']}\nTime: {log_entry['timestamp']}"
+        if CONFIG['telegram']['bot_token'] and CONFIG['telegram']['chat_id']:
+            message = f"🔔 *Network Monitor Activity*\n\n"
+            message += f"👤 User: `{log_entry['username']}`\n"
+            message += f"🖥️ Host: `{log_entry.get('host', 'N/A')}`\n"
+            message += f"⌨️ Command: `{log_entry['command']}`\n"
+            message += f"📊 Status: {log_entry['status']}\n"
+            message += f"🕐 Time: {log_entry['timestamp']}"
+            
             url = f"https://api.telegram.org/bot{CONFIG['telegram']['bot_token']}/sendMessage"
-            requests.post(url, json={'chat_id': CONFIG['telegram']['chat_id'], 'text': msg, 'parse_mode': 'Markdown'}, timeout=5)
+            payload = {
+                'chat_id': CONFIG['telegram']['chat_id'],
+                'text': message,
+                'parse_mode': 'Markdown'
+            }
+            requests.post(url, json=payload, timeout=5)
     except Exception as e:
-        print("Telegram error:", e)
+        print(f"Telegram error: {e}")
 
 def send_telegram_file(username, host, command, result):
+    """Send command result as file to Telegram"""
     try:
-        if CONFIG['telegram'].get('enabled') and CONFIG['telegram'].get('bot_token') and CONFIG['telegram'].get('chat_id'):
+        if CONFIG['telegram']['bot_token'] and CONFIG['telegram']['chat_id']:
+            caption = f"📄 Command Result\n👤 {username}\n🖥️ {host}\n⌨️ {command}"
+            
+            # Create file
             file_content = f"Command: {command}\nHost: {host}\nUser: {username}\nTime: {datetime.now()}\n\n{result}"
             file_data = io.BytesIO(file_content.encode('utf-8'))
             file_data.name = f"result_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+            
             url = f"https://api.telegram.org/bot{CONFIG['telegram']['bot_token']}/sendDocument"
             files = {'document': file_data}
-            data = {'chat_id': CONFIG['telegram']['chat_id'], 'caption': f"Result: {command}"}
+            data = {'chat_id': CONFIG['telegram']['chat_id'], 'caption': caption}
+            
             requests.post(url, files=files, data=data, timeout=10)
             return True
     except Exception as e:
-        print("Telegram file error:", e)
+        print(f"Telegram file error: {e}")
     return False
 
-# ------------------ util functions ------------------
 def cleanup_old_logs():
+    """Remove logs older than retention period"""
     try:
-        cutoff = datetime.now() - timedelta(days=int(CONFIG.get('log_retention_days', 30)))
-        for fn in os.listdir(LOGS_DIR):
-            if fn.startswith('log_') and fn.endswith('.json'):
-                path = os.path.join(LOGS_DIR, fn)
+        cutoff_date = datetime.now() - timedelta(days=CONFIG['log_retention_days'])
+        
+        for filename in os.listdir(LOGS_DIR):
+            if filename.startswith('log_') and filename.endswith('.json'):
+                file_path = os.path.join(LOGS_DIR, filename)
+                file_date_str = filename.replace('log_', '').replace('.json', '')
+                
                 try:
-                    date_str = fn.replace('log_', '').replace('.json','')
-                    d = datetime.strptime(date_str, '%Y-%m-%d')
-                    if d < cutoff:
-                        os.remove(path)
-                except Exception:
+                    file_date = datetime.strptime(file_date_str, '%Y-%m-%d')
+                    if file_date < cutoff_date:
+                        os.remove(file_path)
+                        print(f"Deleted old log: {filename}")
+                except:
                     continue
     except Exception as e:
-        print("Cleanup error:", e)
+        print(f"Log cleanup error: {e}")
 
-def is_trusted_command(command):
-    # exact matches
-    if command in TRUSTED_COMMANDS:
-        return True
-    # VLAN pattern
-    if command.startswith("show ethernet-switching table vlan-id "):
-        # allow numeric VLAN
-        parts = command.split()
-        if parts[-1].isdigit():
-            return True
-    return False
-
-# ------------------ auth decorators ------------------
-from functools import wraps
 def login_required(f):
     @wraps(f)
-    def wrapper(*args, **kwargs):
+    def decorated_function(*args, **kwargs):
         if 'username' not in session:
             return jsonify({'error': 'Authentication required'}), 401
         return f(*args, **kwargs)
-    return wrapper
+    return decorated_function
 
-# ------------------ system stats / ssh execution (preserve your functions) ------------------
 def get_system_stats():
+    """Get Ubuntu system statistics"""
     try:
-        cpu_percent = psutil.cpu_percent(interval=0.5, percpu=True)
+        cpu_percent = psutil.cpu_percent(interval=1, percpu=True)
         cpu_freq = psutil.cpu_freq()
-        mem = psutil.virtual_memory()
+        memory = psutil.virtual_memory()
         disk = psutil.disk_usage('/')
         net_io = psutil.net_io_counters()
+        
+        # Network interfaces
         interfaces = []
         for iface, addrs in psutil.net_if_addrs().items():
             for addr in addrs:
-                if addr.family == 2:
+                if addr.family == 2:  # IPv4
                     interfaces.append({'name': iface, 'ip': addr.address})
-        load_avg = os.getloadavg() if hasattr(os, 'getloadavg') else (0,0,0)
+        
+        # Load average
+        load_avg = os.getloadavg() if hasattr(os, 'getloadavg') else (0, 0, 0)
+        
         return {
-            'cpu': {'percent': sum(cpu_percent)/len(cpu_percent) if cpu_percent else 0, 'per_core': cpu_percent, 'count': psutil.cpu_count(), 'freq': cpu_freq.current if cpu_freq else 0},
-            'memory': {'total': mem.total, 'used': mem.used, 'percent': mem.percent, 'available': mem.available},
-            'disk': {'total': disk.total, 'used': disk.used, 'free': disk.free, 'percent': disk.percent},
-            'network': {'bytes_sent': net_io.bytes_sent, 'bytes_recv': net_io.bytes_recv, 'packets_sent': net_io.packets_sent, 'packets_recv': net_io.packets_recv},
-            'interfaces': interfaces, 'uptime': time.time() - psutil.boot_time(), 'load_avg': load_avg
+            'cpu': {
+                'percent': sum(cpu_percent) / len(cpu_percent),
+                'per_core': cpu_percent,
+                'count': psutil.cpu_count(),
+                'freq': cpu_freq.current if cpu_freq else 0
+            },
+            'memory': {
+                'total': memory.total,
+                'used': memory.used,
+                'percent': memory.percent,
+                'available': memory.available
+            },
+            'disk': {
+                'total': disk.total,
+                'used': disk.used,
+                'free': disk.free,
+                'percent': disk.percent
+            },
+            'network': {
+                'bytes_sent': net_io.bytes_sent,
+                'bytes_recv': net_io.bytes_recv,
+                'packets_sent': net_io.packets_sent,
+                'packets_recv': net_io.packets_recv
+            },
+            'interfaces': interfaces,
+            'uptime': time.time() - psutil.boot_time(),
+            'load_avg': load_avg
         }
     except Exception as e:
         return {'error': str(e)}
 
+def ping_host(host):
+    """Ping host and return status"""
+    try:
+        result = subprocess.run(['ping', '-c', '1', '-W', '1', host], 
+                              capture_output=True, text=True, timeout=2)
+        return result.returncode == 0
+    except:
+        return False
+
 def execute_switch_command(host_id, command):
-    # preserved from your original implementation (uses paramiko)
+    """Execute switch command via SSH"""
     if host_id not in CONFIG['hosts']:
-        return f"Error: Host '{host_id}' not found"
-    host_cfg = CONFIG['hosts'][host_id]
-    if not host_cfg.get('enabled', False):
+        return f"Error: Host '{host_id}' not found in configuration"
+    
+    host_config = CONFIG['hosts'][host_id]
+    
+    if not host_config.get('enabled', False):
         return f"Error: Host '{host_id}' is disabled"
+    
     try:
         import paramiko
+        
         with ssh_lock:
             ssh = paramiko.SSHClient()
             ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            ssh.connect(hostname=host_cfg['ip'], port=host_cfg.get('port',22),
-                        username=host_cfg['username'], password=host_cfg['password'],
-                        timeout=host_cfg.get('timeout',10), look_for_keys=False, allow_agent=False)
+            
+            # Connect to switch
+            ssh.connect(
+                hostname=host_config['ip'],
+                port=host_config.get('port', 22),
+                username=host_config['username'],
+                password=host_config['password'],
+                timeout=host_config.get('timeout', 10),
+                look_for_keys=False,
+                allow_agent=False
+            )
+            
+            # Execute command
             stdin, stdout, stderr = ssh.exec_command(command)
+            
+            # Read output
             result = stdout.read().decode('utf-8', errors='ignore')
             error = stderr.read().decode('utf-8', errors='ignore')
+            
             ssh.close()
+            
             if error and 'syntax error' in error.lower():
                 return f"Command error: {error}\n\nOutput: {result}"
+            
             return result if result else error
+            
     except ImportError:
-        return "ERROR: paramiko not installed. pip install paramiko"
+        return "ERROR: paramiko library not installed.\nInstall: pip install paramiko"
+    
+    except paramiko.AuthenticationException:
+        return f"Authentication failed for host '{host_id}'\nCheck credentials"
+    
+    except paramiko.SSHException as e:
+        return f"SSH error: {str(e)}"
+    
+    except socket.timeout:
+        return f"Connection timeout to {host_config['ip']}"
+    
+    except socket.error as e:
+        return f"Network error: {str(e)}"
+    
     except Exception as e:
         return f"Error: {str(e)}"
 
-# ------------------ routes ------------------
 @app.route('/')
 def index():
     if 'username' not in session:
@@ -234,116 +321,144 @@ def index():
 def login():
     data = request.json
     username = data.get('username')
-    password = data.get('password','')
-    if not username or not password:
-        return jsonify({'success': False, 'error': 'Missing credentials'}), 400
+    password = data.get('password')
+    
     password_hash = hashlib.sha256(password.encode()).hexdigest()
-    if username in CONFIG['users'] and CONFIG['users'][username] == password_hash:
-        session['username'] = username
-        session['login_time'] = datetime.now().isoformat()
-        log_command(username, 'system', 'LOGIN', 'User logged in', 'success')
-        return jsonify({'success': True, 'username': username})
+    
+    if username in CONFIG['users']:
+        user_data = CONFIG['users'][username]
+        
+        # Check if old format (just hash)
+        if isinstance(user_data, str):
+            stored_hash = user_data
+            role = 'admin'  # Default to admin for old configs
+        else:
+            stored_hash = user_data['password']
+            role = user_data.get('role', 'user')
+        
+        if stored_hash == password_hash:
+            session['username'] = username
+            session['role'] = role
+            session['login_time'] = datetime.now().isoformat()
+            session_id = secrets.token_hex(16)
+            active_sessions[username] = {'login_time': datetime.now(), 'session_id': session_id, 'role': role}
+            
+            log_command(username, 'system', 'LOGIN', f'User logged in with role: {role}', 'success')
+            return jsonify({'success': True, 'username': username, 'role': role})
+    
     return jsonify({'success': False, 'error': 'Invalid credentials'}), 401
 
 @app.route('/logout', methods=['POST'])
+@login_required
 def logout():
     username = session.get('username')
-    log_command(username or 'anonymous','system','LOGOUT','User logged out','info')
+    log_command(username, 'system', 'LOGOUT', 'User logged out', 'info')
     session.clear()
     return jsonify({'success': True})
 
-@app.route('/api/trusted', methods=['GET'])
-@login_required
-def api_trusted():
-    # expose trusted commands/patterns so frontend can avoid prompting
-    return jsonify({'trusted': TRUSTED_COMMANDS, 'vlan_pattern': 'show ethernet-switching table vlan-id <num>'})
-
 @app.route('/api/execute', methods=['POST'])
 @login_required
-def api_execute():
+def execute_command():
     data = request.json
-    command = data.get('command', '').strip()
+    command = data.get('command', '')
     host_id = data.get('host_id', '')
     cmd_password = data.get('cmd_password', '')
+    is_quick_command = data.get('is_quick', False)
     username = session.get('username')
-
+    user_role = session.get('role', 'user')
+    
     if not command:
         return jsonify({'error': 'No command provided'}), 400
+    
     if not host_id:
         return jsonify({'error': 'No host selected'}), 400
-
-    # ------------------ command password check ------------------
-    blocked = False
-    if not is_trusted_command(command):
-        # per-user password
-        if username in COMMAND_PASSWORDS:
-            expected_hash = COMMAND_PASSWORDS[username]
-            provided_hash = hashlib.sha256(cmd_password.encode()).hexdigest()
-            if provided_hash != expected_hash:
-                blocked = True
-        # fallback to global password
-        elif CONFIG.get('command_password',''):
-            if hashlib.sha256(cmd_password.encode()).hexdigest() != hashlib.sha256(CONFIG['command_password'].encode()).hexdigest():
-                blocked = True
-        if blocked:
+    
+    # Guest can only use quick commands
+    if user_role == 'guest' and not is_quick_command:
+        log_command(username, host_id, command, 'BLOCKED: Guest users can only use quick commands', 'error')
+        return jsonify({'error': 'Guest users can only use quick commands', 'role_restricted': True}), 403
+    
+    # Check if it's a custom command (not in quick commands list and not marked as quick)
+    quick_command_prefixes = [
+        'show ethernet-switching table',
+        'show interfaces terse',
+        'show vlans',
+        'show system uptime',
+        'show chassis alarms',
+        'show version',
+        'show arp',
+        'show poe interface',
+        'show lldp neighbors',
+        'show route summary',
+        'show chassis hardware'
+    ]
+    
+    is_custom = not is_quick_command and not any(command.startswith(prefix) for prefix in quick_command_prefixes)
+    
+    # If custom command and command password is set, require password
+    if is_custom and CONFIG.get('command_password'):
+        if not cmd_password:
+            log_command(username, host_id, command, 'BLOCKED: Command password required', 'error')
+            return jsonify({'error': 'Command password required', 'auth_required': True}), 403
+            
+        expected_hash = CONFIG['command_password']
+        provided_hash = hashlib.sha256(cmd_password.encode()).hexdigest()
+        
+        if provided_hash != expected_hash:
             log_command(username, host_id, command, 'BLOCKED: Invalid command password', 'error')
-            # Telegram notification
-            send_telegram_notification(command_logs[-1])
             return jsonify({'error': 'Invalid command password', 'auth_required': True}), 403
-
-    # ------------------ execute command ------------------
+    
     result = execute_switch_command(host_id, command)
-    status = 'success' if not str(result).lower().startswith('error') else 'error'
-    log_command(username, host_id, command, result, status)
-
-    # send Telegram notification
-    send_telegram_notification(command_logs[-1])
-
+    log_command(username, host_id, command, result, 'success' if 'Error' not in result else 'error')
+    
     return jsonify({'success': True, 'result': result, 'host': host_id})
 
-
-@app.route('/api/hosts', methods=['GET','POST'])
+@app.route('/api/hosts', methods=['GET', 'POST', 'DELETE'])
 @login_required
-def api_hosts():
+def manage_hosts():
     if request.method == 'GET':
         return jsonify({'hosts': CONFIG['hosts']})
-    data = request.json
-    action = data.get('action')
-    if action in ('add','update'):
-        host_id = data.get('host_id')
-        if not host_id:
-            return jsonify({'error': 'host_id required'}), 400
-        host_data = {
-            'name': data.get('name'),
-            'ip': data.get('ip'),
-            'port': int(data.get('port',22)),
-            'username': data.get('username'),
-            'password': data.get('password'),
-            'timeout': int(data.get('timeout',10)),
-            'enabled': bool(data.get('enabled', True)),
-            'description': data.get('description','')
-        }
-        CONFIG['hosts'][host_id] = host_data
-        save_config()
-        log_command(session.get('username'), host_id, f'host_{action}', json.dumps(host_data), 'info')
-        return jsonify({'success': True, 'message': f"Host '{host_id}' saved"})
-    elif action == 'delete':
-        host_id = data.get('host_id')
-        if host_id in CONFIG['hosts']:
-            del CONFIG['hosts'][host_id]
+    
+    elif request.method == 'POST':
+        data = request.json
+        action = data.get('action')
+        
+        if action == 'add' or action == 'update':
+            host_id = data.get('host_id')
+            host_data = {
+                'name': data.get('name'),
+                'ip': data.get('ip'),
+                'port': int(data.get('port', 22)),
+                'username': data.get('username'),
+                'password': data.get('password'),
+                'timeout': int(data.get('timeout', 10)),
+                'enabled': data.get('enabled', True),
+                'description': data.get('description', '')
+            }
+            CONFIG['hosts'][host_id] = host_data
             save_config()
-            log_command(session.get('username'), host_id, 'host_delete', f'deleted', 'info')
-            return jsonify({'success': True, 'message': f"Host '{host_id}' deleted"})
-        return jsonify({'error': 'Host not found'}), 404
-    return jsonify({'error':'Invalid request'}), 400
+            return jsonify({'success': True, 'message': f"Host '{host_id}' saved"})
+        
+        elif action == 'delete':
+            host_id = data.get('host_id')
+            if host_id in CONFIG['hosts']:
+                del CONFIG['hosts'][host_id]
+                save_config()
+                return jsonify({'success': True, 'message': f"Host '{host_id}' deleted"})
+            return jsonify({'error': 'Host not found'}), 404
+    
+    return jsonify({'error': 'Invalid request'}), 400
 
-@app.route('/api/logs', methods=['GET'])
+@app.route('/api/logs')
 @login_required
-def api_logs():
+def get_logs():
     date_filter = request.args.get('date')
     host_filter = request.args.get('host')
+    
     logs = []
+    
     if date_filter:
+        # Load specific date logs
         log_file = os.path.join(LOGS_DIR, f'log_{date_filter}.json')
         if os.path.exists(log_file):
             with open(log_file, 'r') as f:
@@ -355,113 +470,177 @@ def api_logs():
                     except:
                         continue
     else:
-        logs = command_logs[-200:]
+        # Return recent logs from memory
+        logs = command_logs[-100:]
         if host_filter:
             logs = [l for l in logs if l.get('host') == host_filter]
+    
     return jsonify({'logs': logs})
 
-@app.route('/api/logs/dates', methods=['GET'])
+@app.route('/api/logs/dates')
 @login_required
-def api_log_dates():
+def get_log_dates():
     dates = []
     try:
-        for fn in sorted(os.listdir(LOGS_DIR), reverse=True):
-            if fn.startswith('log_') and fn.endswith('.json'):
-                dates.append(fn.replace('log_','').replace('.json',''))
+        for filename in sorted(os.listdir(LOGS_DIR), reverse=True):
+            if filename.startswith('log_') and filename.endswith('.json'):
+                date_str = filename.replace('log_', '').replace('.json', '')
+                dates.append(date_str)
     except:
         pass
     return jsonify({'dates': dates})
 
 @app.route('/api/download', methods=['POST'])
 @login_required
-def api_download():
+def download_result():
     data = request.json
-    content = data.get('content','')
-    filename = data.get('filename','result.txt')
+    content = data.get('content', '')
+    filename = data.get('filename', 'result.txt')
+    
+    # Create file in memory
     file_data = io.BytesIO(content.encode('utf-8'))
     file_data.seek(0)
-    return send_file(file_data, mimetype='text/plain', as_attachment=True, download_name=filename)
+    
+    return send_file(
+        file_data,
+        mimetype='text/plain',
+        as_attachment=True,
+        download_name=filename
+    )
 
 @app.route('/api/telegram/send', methods=['POST'])
 @login_required
-def api_telegram_send():
+def telegram_send():
     data = request.json
     username = session.get('username')
-    host = data.get('host','N/A')
-    command = data.get('command','')
-    result = data.get('result','')
-    ok = send_telegram_file(username, host, command, result)
-    return jsonify({'success': ok})
+    host = data.get('host', 'N/A')
+    command = data.get('command', '')
+    result = data.get('result', '')
+    
+    if send_telegram_file(username, host, command, result):
+        return jsonify({'success': True, 'message': 'Sent to Telegram'})
+    return jsonify({'error': 'Failed to send to Telegram'}), 500
 
-@app.route('/api/config', methods=['GET','POST'])
+@app.route('/api/config', methods=['GET', 'POST'])
 @login_required
-def api_config():
-    global COMMAND_PASSWORDS
+def config():
     username = session.get('username')
+    user_role = session.get('role', 'user')
+    
+    # Guest cannot access settings
+    if user_role == 'guest':
+        return jsonify({'error': 'Access denied for guest users'}), 403
+    
     if request.method == 'POST':
         data = request.json
-        # track changes for logging
-        old = {k: CONFIG.get(k) for k in data.keys()}
-        # update allowed fields
+        settings_password = data.get('settings_password', '')
+        
+        # Verify settings password if set
+        if CONFIG.get('settings_password'):
+            expected_hash = CONFIG['settings_password']
+            provided_hash = hashlib.sha256(settings_password.encode()).hexdigest()
+            
+            if provided_hash != expected_hash:
+                log_command(username, 'settings', 'SETTINGS_ACCESS', 'BLOCKED: Invalid settings password', 'error')
+                return jsonify({'error': 'Invalid settings password', 'auth_required': True}), 403
+        
+        changes = []
+        
         if 'telegram' in data:
+            old_telegram = CONFIG['telegram'].copy()
             CONFIG['telegram'].update(data['telegram'])
+            changes.append(f"Telegram: {old_telegram} -> {CONFIG['telegram']}")
+        
         if 'ping_host' in data:
+            old_ping = CONFIG['ping_host']
             CONFIG['ping_host'] = data['ping_host']
+            changes.append(f"Ping host: {old_ping} -> {CONFIG['ping_host']}")
+        
         if 'background_theme' in data:
+            old_bg = CONFIG['background_theme']
             CONFIG['background_theme'] = data['background_theme']
+            changes.append(f"Background: {old_bg} -> {CONFIG['background_theme']}")
+        
         if 'log_retention_days' in data:
+            old_retention = CONFIG['log_retention_days']
             CONFIG['log_retention_days'] = int(data['log_retention_days'])
+            changes.append(f"Log retention: {old_retention} -> {CONFIG['log_retention_days']}")
+        
         if 'command_password' in data:
-            # set per-user command password
-            cmd = data['command_password']
-            if cmd:
-                COMMAND_PASSWORDS[username] = hashlib.sha256(cmd.encode()).hexdigest()
-                CONFIG['command_passwords'] = COMMAND_PASSWORDS
+            cmd_pass = data['command_password']
+            if cmd_pass:
+                CONFIG['command_password'] = hashlib.sha256(cmd_pass.encode()).hexdigest()
+                changes.append("Command password: UPDATED")
+        
+        if 'new_settings_password' in data:
+            new_settings_pass = data['new_settings_password']
+            if new_settings_pass:
+                CONFIG['settings_password'] = hashlib.sha256(new_settings_pass.encode()).hexdigest()
+                changes.append("Settings password: UPDATED")
+        
         save_config()
-        # prepare changes log
-        changes = {}
-        for k,v in old.items():
-            newv = CONFIG.get(k)
-            if newv != v:
-                changes[k] = {'old': v, 'new': newv}
-        log_command(username, 'system', 'update_settings', json.dumps(changes), 'info')
+        
+        # Log all changes
+        changes_str = '; '.join(changes)
+        log_command(username, 'settings', 'SETTINGS_UPDATE', changes_str, 'success')
+        
         return jsonify({'success': True})
-    else:
-        return jsonify({
-            'telegram': CONFIG['telegram'],
-            'ping_host': CONFIG.get('ping_host'),
-            'background_theme': CONFIG.get('background_theme'),
-            'log_retention_days': CONFIG.get('log_retention_days'),
-            'has_command_password': username in COMMAND_PASSWORDS
-        })
+    
+    return jsonify({
+        'telegram': CONFIG['telegram'],
+        'ping_host': CONFIG['ping_host'],
+        'background_theme': CONFIG['background_theme'],
+        'log_retention_days': CONFIG['log_retention_days'],
+        'has_command_password': bool(CONFIG.get('command_password')),
+        'has_settings_password': bool(CONFIG.get('settings_password')),
+        'role': user_role
+    })
 
-# ------------------ background monitor ------------------
 def background_monitor():
+    """Background thread for continuous monitoring"""
     while True:
         try:
             stats = get_system_stats()
             socketio.emit('system_stats', stats)
-            ping_result = subprocess.run(['ping','-c','1','-W','1', CONFIG.get('ping_host','8.8.8.8')], capture_output=True, text=True)
-            socketio.emit('ping_status', {'host': CONFIG.get('ping_host'), 'status': 'online' if '1 received' in ping_result.stdout or ping_result.returncode==0 else 'offline', 'timestamp': datetime.now().isoformat()})
+            
+            ping_result = ping_host(CONFIG['ping_host'])
+            socketio.emit('ping_status', {
+                'host': CONFIG['ping_host'],
+                'status': 'online' if ping_result else 'offline',
+                'timestamp': datetime.now().isoformat()
+            })
+            
             time.sleep(2)
         except Exception as e:
-            print("Monitor error:", e)
+            print(f"Monitor error: {e}")
             time.sleep(5)
 
 @socketio.on('connect')
-def on_connect():
+def handle_connect():
     if 'username' in session:
         emit('connected', {'username': session['username']})
 
 @socketio.on('disconnect')
-def on_disconnect():
+def handle_disconnect():
     pass
 
-# ------------------ startup ------------------
 if __name__ == '__main__':
     cleanup_old_logs()
-    thr = threading.Thread(target=background_monitor, daemon=True)
-    thr.start()
-    print("Starting network-monitor-v2 on :5001")
+    
+    monitor_thread = threading.Thread(target=background_monitor, daemon=True)
+    monitor_thread.start()
+    
+    def daily_cleanup():
+        while True:
+            time.sleep(86400)
+            cleanup_old_logs()
+    
+    cleanup_thread = threading.Thread(target=daily_cleanup, daemon=True)
+    cleanup_thread.start()
+    
+    print("🚀 Network Monitor Dashboard starting...")
+    print("📡 Access: http://localhost001")
+    print("👤 Default login: admin/admin123")
+    print(f"🖥️  Configured hosts: {len(CONFIG['hosts'])}")
+    
     socketio.run(app, host='0.0.0.0', port=5001, debug=False)
-

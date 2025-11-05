@@ -27,7 +27,7 @@
     <canvas id="bg-canvas"></canvas>
     <div class="login-container">
         <div class="login-box">
-            <h1>⚡ NETWORK MONITOR ⚡</h1>
+            <h1> MAC-SERVER </h1>
             <form id="login-form">
                 <div class="form-group">
                     <label>👤 Username:</label>
@@ -40,7 +40,15 @@
                 <button type="submit">🚀 ACCESS SYSTEM</button>
                 <div class="error" id="error-msg"></div>
             </form>
-            <div class="hacker-text">🔒 SECURE CONNECTION<br>📡 MULTI-HOST MONITOR</div>
+            <div class="hacker-text">
+                🔒 SECURE CONNECTION<br>
+                📡 MULTI-HOST MONITOR<br><br>
+                <strong>Default Accounts:</strong><br>
+                <span style="font-size: 11px;">
+                User: user/user123<br>
+                
+                </span>
+            </div>
         </div>
     </div>
     <script>
@@ -49,7 +57,7 @@
         canvas.width = window.innerWidth;
         canvas.height = window.innerHeight;
         
-        const chars = '01アイウエオカキクケコ';
+        const chars = '01aアbイdウuエhオaカlキiクlケコ';
         const fontSize = 14;
         const columns = canvas.width / fontSize;
         const drops = Array(Math.floor(columns)).fill(1);
