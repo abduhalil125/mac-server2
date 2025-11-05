@@ -1,0 +1,18 @@
+stages:
+  - test
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+before_script:
+  - python3 -m venv venv
+  - source venv/bin/activate
+  - pip install --upgrade pip
+  - pip install -r requirements.txt
+
+test_app:
+  stage: test
+  script:
+    - echo "✅ Python environment tayyorlandi"
+    - python3 -m py_compile app.py
+
