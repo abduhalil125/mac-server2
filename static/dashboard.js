@@ -780,32 +780,50 @@ function closeHosts() {
     document.getElementById('hosts-modal').style.display = 'none';
 }
 
-// ===== COMMAND EXECUTION =====
+/* ===== TRUSTED COMMANDS (mirror of server side) ===== */
+const TRUSTED_COMMANDS = [
+    "show ethernet-switching table",
+    "show interfaces terse",
+    "show vlans",
+    "show system uptime",
+    "show chassis alarms",
+    "show version",
+    "show arp"
+];
+function isTrusted(command) {
+    if (TRUSTED_COMMANDS.includes(command)) return true;
+    if (command.startsWith("show ethernet-switching table vlan-id ")) {
+        const parts = command.split(" ");
+        return /^\d+$/.test(parts[parts.length-1]);
+    }
+    return false;
+}
+/* ===== COMMAND EXECUTION ===== */
 async function executeCommand() {
     const input = document.getElementById('command-input');
     const command = input.value.trim();
-    
     if (!command) return showNotification('Enter a command', 'error');
     if (!currentHost) return showNotification('Select a host first', 'error');
-    
-    // Ask for command password
-    const cmdPassword = await promptPassword();
-    if (cmdPassword === null) return; // User cancelled
-    
+
+    // If command is trusted, don't ask password
+    let cmdPassword = '';
+    if (!isTrusted(command)) {
+        cmdPassword = await promptPassword();
+        if (cmdPassword === null) return; // user cancelled
+    }
+
     try {
         const response = await fetch('/api/execute', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({command, host_id: currentHost, cmd_password: cmdPassword})
         });
-        
         const data = await response.json();
-        
+
         if (response.status === 403) {
-            showNotification('❌ Invalid command password', 'error');
+            showNotification(data.error || 'Invalid command password', 'error');
             return;
         }
-        
         if (data.success) {
             addOutput(currentHost, command, data.result);
             input.value = '';
@@ -815,6 +833,26 @@ async function executeCommand() {
     } catch (error) {
         showNotification('Command execution error', 'error');
     }
+}
+
+function executeQuick(command) {
+    if (!currentHost) return showNotification('Select a host first', 'error');
+    // Quick commands are trusted — call API without prompting
+    // But reuse execute flow by sending directly with empty password
+    fetch('/api/execute', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({command, host_id: currentHost, cmd_password: ''})
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            addOutput(currentHost, command, data.result);
+        } else {
+            showNotification(data.error || 'Error', 'error');
+        }
+    })
+    .catch(() => showNotification('Connection error', 'error'));
 }
 
 function promptPassword() {
