@@ -3,18 +3,14 @@ image: python:3.11-slim
 stages:
   - test
 
-variables:
-  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
-
 before_script:
-  - python3 -m venv venv
-  - source venv/bin/activate
+  - apt-get update && apt-get install -y gcc
   - pip install --upgrade pip
   - pip install -r requirements.txt
 
 test_app:
   stage: test
   script:
-    - echo "✅ Python muhit yaratildi"
+    - echo "✅ Python muhit tayyor"
     - python -m py_compile app.py
 
